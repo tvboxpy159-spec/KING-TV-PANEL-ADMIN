@@ -50,6 +50,7 @@ input:focus,select:focus{border-color:#ff7600}
 .item small{display:block;color:#aaa;margin:6px 0;overflow-wrap:anywhere}
 .item-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .item-actions button{font-size:11px;padding:10px 12px}
+.renew-client-button{background:linear-gradient(120deg,#ff6500,#ffbd38);color:#160900}
 .empty{color:#999;font-size:13px;padding:12px}
 .notice{color:#aaa;font-size:12px;line-height:1.5}
 .footer{text-align:center;color:#666;font-size:11px;padding:25px}
@@ -520,6 +521,8 @@ async function loadClients(){
   area.innerHTML = clients.map(c=>{
    const demo = isDemo(c);
    const expired = demo && isDemoExpired(c);
+   const normalExpiration = getDate(c.fechaVencimiento);
+   const expiredNormal = !demo && !!normalExpiration && normalExpiration.getTime() <= Date.now();
 
    const pendingDeletion = c.eliminacionSolicitada === true;
    const status = pendingDeletion
@@ -529,7 +532,9 @@ async function loadClients(){
           ? '<span class="status-expired">🔴 DEMO VENCIDA</span>'
           : '<span class="status-demo">⏱️ DEMO ACTIVA</span>')
        : (c.activo===true
-          ? '<span class="status">🟢 ACTIVO</span>'
+          ? (expiredNormal
+             ? '<span class="status-expired">🔴 VENCIDO · RENOVABLE</span>'
+             : '<span class="status">🟢 ACTIVO</span>')
           : '<span class="status-expired">🔴 INACTIVO</span>'));
 
    const plan = demo
@@ -551,6 +556,13 @@ async function loadClients(){
      ${remaining}
      <small>Estado: ${status}</small>
      <div class="item-actions">
+      ${!demo && c.activo===true && !pendingDeletion ? `
+       <button class="renew-client-button"
+        data-uid="${escapeHTML(c.uid)}"
+        data-name="${escapeHTML(c.nombre||"Cliente")}">
+        RENOVAR CUENTA
+       </button>
+      ` : ''}
       ${(c.activo===true || (demo && expired)) && !pendingDeletion ? `
        <button class="danger delete-client-button"
         data-uid="${escapeHTML(c.uid)}"
@@ -595,7 +607,7 @@ async function loadMovements(){
   });
 
   const ownSales = movements.filter(
-   m=>m.tipo==="venta_cliente"
+   m=>m.tipo==="venta_cliente" || m.tipo==="renovacion_cliente"
   );
 
   const ownDemos = movements.filter(
@@ -619,6 +631,7 @@ async function loadMovements(){
     <strong>${escapeHTML(
      m.tipo==="demo_cliente"?"DEMO GRATUITA":
      m.tipo==="venta_cliente"?"VENTA DE CLIENTE":
+     m.tipo==="renovacion_cliente"?"RENOVACIÓN DE CLIENTE":
      m.tipo==="transferencia_creditos"?"TRANSFERENCIA DE CRÉDITOS":
      m.tipo||"Movimiento"
     )}</strong>
@@ -636,7 +649,7 @@ async function loadMovements(){
     <div class="item">
      <strong>${escapeHTML(m.nombreCliente||"Venta")}</strong>
      <small>Correo: ${escapeHTML(m.emailCliente||"")}</small>
-     <small>Plan: ${planName(Number(m.planMeses)||0)}</small>
+     <small>${m.tipo==="renovacion_cliente"?"Renovación":"Plan"}: ${planName(Number(m.planMeses)||0)}</small>
      <small>Dispositivos permitidos: ${Number(m.maxDispositivos)||3}</small>
      <small>Créditos utilizados: ${Number(m.cantidad)||0}</small>
      <small>Fecha: ${formatDate(m.fecha)}</small>
@@ -996,6 +1009,144 @@ async function createClient(event){
 }
 
 /*
+ * RENOVAR CUENTA EXISTENTE.
+ * Conserva UID, correo, contraseña, dispositivos e historial.
+ * Descuenta créditos y extiende el vencimiento en una sola transacción.
+ */
+async function renewClient(uid,name,button){
+ if(!uid || !currentUser){
+  alert("No se pudo identificar al cliente.");
+  return;
+ }
+ const client = clients.find(c=>c.uid===uid);
+ if(!client || client.creadoPor!==currentUser.uid || client.rol!=="cliente" ||
+    client.activo!==true || isDemo(client) || client.eliminacionSolicitada===true){
+  alert("Esta cuenta no se puede renovar desde tu panel. Solo se renuevan clientes normales activos y sin baja pendiente.");
+  return;
+ }
+ const answer = prompt(
+  "RENOVAR CUENTA DE "+(name||"CLIENTE")+"\n\n"+
+  "Escribe los meses del nuevo plan: 1, 3, 6 o 12.\n"+
+  "El costo es igual a la cantidad de meses en créditos.",
+  "1"
+ );
+ if(answer===null) return;
+ const months = Number(String(answer).trim());
+ if(![1,3,6,12].includes(months)){
+  alert("Plan no válido. Debes elegir 1, 3, 6 o 12 meses.");
+  return;
+ }
+ const balance = Number(resellerData?.creditos)||0;
+ if(balance<months){
+  alert("Créditos insuficientes. Necesitas "+months+" y tienes "+balance+".");
+  return;
+ }
+ const confirmed = confirm(
+  "¿Confirmas la renovación?\n\n"+
+  "Cliente: "+(name||client.nombre||"Cliente")+"\n"+
+  "Correo: "+(client.email||"")+"\n"+
+  "Plan: "+planName(months)+"\n"+
+  "Créditos a descontar: "+months+"\n\n"+
+  "Se conservarán el mismo UID, correo, contraseña e historial."
+ );
+ if(!confirmed) return;
+
+ setBusy(button,true,"RENOVANDO...");
+ try{
+  const resellerRef = doc(db,"usuarios",currentUser.uid);
+  const clientRef = doc(db,"usuarios",uid);
+  const movementRef = doc(collection(db,"movimientos"));
+  let result = null;
+
+  await runTransaction(db,async transaction=>{
+   const resellerSnap = await transaction.get(resellerRef);
+   const clientSnap = await transaction.get(clientRef);
+   if(!resellerSnap.exists() || !clientSnap.exists()){
+    throw new Error("No se encontró el perfil del revendedor o del cliente.");
+   }
+   const reseller = resellerSnap.data();
+   const existing = clientSnap.data();
+   if(reseller.rol!=="revendedor" || reseller.activo!==true){
+    throw new Error("Tu cuenta de revendedor no está activa.");
+   }
+   if(existing.rol!=="cliente" || existing.creadoPor!==currentUser.uid ||
+      existing.activo!==true || existing.tipoCuenta==="demo" || existing.esDemo===true ||
+      existing.eliminacionSolicitada===true){
+    throw new Error("El cliente ya no cumple las condiciones para renovar.");
+   }
+   const before = Number(reseller.creditos);
+   if(!Number.isSafeInteger(before) || before<months){
+    throw new Error("Créditos insuficientes. Necesitas "+months+" y tienes "+(Number(reseller.creditos)||0)+".");
+   }
+   const consumed = Number(existing.creditosConsumidos)||0;
+   if(!Number.isSafeInteger(consumed) || consumed<0 || !existing.fechaVencimiento){
+    throw new Error("Los datos de vencimiento o créditos consumidos del cliente no son válidos.");
+   }
+   const previousExpiration = getDate(existing.fechaVencimiento);
+   if(!previousExpiration) throw new Error("No se pudo leer el vencimiento actual del cliente.");
+   const now = new Date();
+   const baseDate = previousExpiration.getTime()>now.getTime()?previousExpiration:now;
+   const newExpirationDate = new Date(baseDate.getTime());
+   newExpirationDate.setMonth(newExpirationDate.getMonth()+months);
+   if(!Number.isFinite(newExpirationDate.getTime()) || newExpirationDate<=now){
+    throw new Error("No se pudo calcular la nueva fecha de vencimiento.");
+   }
+   const after = before-months;
+   const expirationTimestamp = Timestamp.fromDate(newExpirationDate);
+
+   transaction.update(resellerRef,{
+    creditos:after,
+    ultimaRenovacionId:movementRef.id
+   });
+   transaction.update(clientRef,{
+    fechaVencimiento:expirationTimestamp,
+    planMeses:months,
+    creditosConsumidos:consumed+months,
+    ultimaRenovacionId:movementRef.id
+   });
+   transaction.set(movementRef,{
+    tipo:"renovacion_cliente",
+    uidRevendedor:currentUser.uid,
+    emailRevendedor:currentUser.email||"",
+    nombreRevendedor:reseller.nombre||"",
+    uidCliente:uid,
+    emailCliente:existing.email||client.email||"",
+    nombreCliente:existing.nombre||name||"Cliente",
+    planMeses:months,
+    cantidad:months,
+    saldoAnterior:before,
+    saldoNuevo:after,
+    maxDispositivos:Number(existing.maxDispositivos)||3,
+    fechaVencimientoAnterior:existing.fechaVencimiento,
+    fechaVencimientoNueva:expirationTimestamp,
+    fecha:serverTimestamp()
+   });
+   result = {
+    before,
+    after,
+    expiration:newExpirationDate
+   };
+  });
+
+  alert(
+   "✅ CUENTA RENOVADA CORRECTAMENTE\n\n"+
+   "Cliente: "+(client.nombre||name||"Cliente")+"\n"+
+   "Correo: "+(client.email||"")+"\n"+
+   "Nuevo plan: "+planName(months)+"\n"+
+   "Nuevo vencimiento: "+result.expiration.toLocaleDateString("es-UY")+"\n"+
+   "Créditos descontados: "+months+"\n"+
+   "Saldo restante: "+result.after+"\n\n"+
+   "Se conservó la cuenta original y sus credenciales.");
+  await refreshAll();
+ }catch(error){
+  console.error("Error renovando cliente:",error);
+  alert("❌ NO SE PUDO RENOVAR LA CUENTA\n\nCódigo: "+(error.code||"sin código")+"\nDetalle: "+(error.message||String(error)));
+ }finally{
+  setBusy(button,false);
+ }
+}
+
+/*
  * SOLICITAR BAJA DEL CLIENTE.
  * No elimina la cuenta de Authentication ni modifica créditos.
  * Crea la solicitud y desactiva el perfil en un único batch.
@@ -1059,13 +1210,15 @@ async function removeClient(uid,name,button){
 }
 
 $("clientList").addEventListener("click",event=>{
+ const renewButton = event.target.closest(".renew-client-button");
+ if(renewButton){
+  renewClient(renewButton.dataset.uid,renewButton.dataset.name||"Cliente",renewButton);
+  return;
+ }
  const button = event.target.closest(".delete-client-button");
-
  if(!button) return;
-
  const uid = button.dataset.uid;
  const name = button.dataset.name||"Cliente";
-
  removeClient(uid,name,button);
 });
 
