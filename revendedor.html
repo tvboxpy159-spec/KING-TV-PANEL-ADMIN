@@ -556,7 +556,7 @@ async function loadClients(){
      ${remaining}
      <small>Estado: ${status}</small>
      <div class="item-actions">
-      ${!demo && c.activo===true && !pendingDeletion ? `
+      ${!demo && !pendingDeletion ? `
        <button class="renew-client-button"
         data-uid="${escapeHTML(c.uid)}"
         data-name="${escapeHTML(c.nombre||"Cliente")}">
@@ -1020,7 +1020,7 @@ async function renewClient(uid,name,button){
  }
  const client = clients.find(c=>c.uid===uid);
  if(!client || client.creadoPor!==currentUser.uid || client.rol!=="cliente" ||
-    client.activo!==true || isDemo(client) || client.eliminacionSolicitada===true){
+    isDemo(client) || client.eliminacionSolicitada===true){
   alert("Esta cuenta no se puede renovar desde tu panel. Solo se renuevan clientes normales activos y sin baja pendiente.");
   return;
  }
@@ -1070,7 +1070,7 @@ async function renewClient(uid,name,button){
     throw new Error("Tu cuenta de revendedor no está activa.");
    }
    if(existing.rol!=="cliente" || existing.creadoPor!==currentUser.uid ||
-      existing.activo!==true || existing.tipoCuenta==="demo" || existing.esDemo===true ||
+      existing.tipoCuenta==="demo" || existing.esDemo===true ||
       existing.eliminacionSolicitada===true){
     throw new Error("El cliente ya no cumple las condiciones para renovar.");
    }
@@ -1099,6 +1099,7 @@ async function renewClient(uid,name,button){
     ultimaRenovacionId:movementRef.id
    });
    transaction.update(clientRef,{
+    activo:true,
     fechaVencimiento:expirationTimestamp,
     planMeses:months,
     creditosConsumidos:consumed+months,
