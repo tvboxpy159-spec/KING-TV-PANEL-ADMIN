@@ -42,7 +42,39 @@ th{color:var(--gold)}
 .error{background:#461813;color:#ffb5aa}
 .ok{background:#123c25;color:#a8ffca}
 .muted{color:#aaa;font-size:13px}
-@media(max-width:600px){.stat-grid{grid-template-columns:1fr}table{min-width:650px}}
+.diagnostic{
+ display:none;
+ background:#090909;
+ border:1px solid #ff6500;
+ border-radius:10px;
+ padding:14px;
+ margin-top:14px;
+ color:#fff;
+ overflow-wrap:anywhere;
+}
+.diagnostic h3{
+ color:#ffbd35;
+ margin:0 0 12px;
+ font-size:16px;
+}
+.diagnostic pre{
+ white-space:pre-wrap;
+ overflow-wrap:anywhere;
+ word-break:break-word;
+ font-family:Arial,sans-serif;
+ font-size:13px;
+ line-height:1.6;
+ color:#ffd6b8;
+ margin:0;
+ user-select:text;
+}
+.diagnostic button{margin-top:12px;width:100%}
+@media(max-width:600px){
+ .stat-grid{grid-template-columns:1fr}
+ table{min-width:650px}
+ .container{padding:10px}
+ .card{padding:14px}
+}
 </style>
 </head>
 <body>
@@ -116,6 +148,15 @@ th{color:var(--gold)}
  <div id="tab-credits" class="card tab-content hidden">
   <h2>💳 Administrar créditos</h2>
   <div id="creditMsg" class="msg"></div>
+
+  <div id="creditDiagnostic" class="diagnostic">
+   <h3>🔎 DIAGNÓSTICO DE FIREBASE</h3>
+   <pre id="creditDiagnosticText"></pre>
+   <button type="button" id="copyDiagnosticBtn" class="secondary">
+    COPIAR ERROR COMPLETO
+   </button>
+  </div>
+
   <label>Seleccionar revendedor</label>
   <select id="creditReseller"><option value="">Seleccionar revendedor</option></select>
   <label>Cantidad de créditos</label>
@@ -186,6 +227,7 @@ const secondaryAuth = getAuth(secondaryApp);
 let resellers = [];
 let currentAdmin = null;
 let creditOperationRunning = false;
+let lastDiagnostic = "";
 
 const $ = id => document.getElementById(id);
 
@@ -228,23 +270,101 @@ function friendlyError(error){
  return errors[code]||error?.message||"Ocurrió un error desconocido.";
 }
 
-function showDetailedError(title,error){
- console.error("==================================");
- console.error("[KING TV] "+title);
- console.error("Código:",error?.code||"Sin código");
- console.error("Mensaje:",error?.message||String(error));
- console.error("Error completo:",error);
- console.error("==================================");
+function showDetailedError(title,error,details={}){
 
- const code=error?.code||"sin código";
+ const code=error?.code||"Sin código";
+ const name=error?.name||"Error";
  const detail=error?.message||String(error);
+
+ const diagnosticText=
+ "KING TV PREMIUM - DIAGNÓSTICO DE FIREBASE\n"+
+ "========================================\n\n"+
+ "RESULTADO: OPERACIÓN RECHAZADA\n\n"+
+ "ETAPA: "+(details.stage||"No identificada")+"\n"+
+ "CÓDIGO: "+code+"\n"+
+ "TIPO DE ERROR: "+name+"\n"+
+ "MENSAJE ORIGINAL: "+detail+"\n\n"+
+ "ADMINISTRADOR: "+(details.adminUid||"No disponible")+"\n"+
+ "REVENDEDOR UID: "+(details.uid||"No disponible")+"\n"+
+ "OPERACIÓN: "+(details.tipo||"No disponible")+"\n"+
+ "CANTIDAD: "+(details.amount??"No disponible")+"\n"+
+ "SALDO ANTERIOR: "+(details.oldBalance??"No disponible")+"\n"+
+ "SALDO NUEVO: "+(details.newBalance??"No disponible")+"\n"+
+ "ID DEL MOVIMIENTO: "+(details.movementId||"No disponible")+"\n\n"+
+ "========================================\n"+
+ "INFORMACIÓN IMPORTANTE:\n"+
+ "La operación utiliza una transacción que actualiza el saldo "+
+ "del revendedor y crea un movimiento administrativo.\n\n"+
+ "Firestore confirma ambas escrituras conjuntamente. "+
+ "La última etapa registrada no demuestra por sí sola cuál "+
+ "de las dos escrituras fue rechazada.\n\n"+
+ "Este diagnóstico conserva el código y el mensaje original "+
+ "para identificar la validación que está fallando.";
+
+ lastDiagnostic=diagnosticText;
+
+ console.error("==================================");
+ console.error("[KING TV] ERROR DE CRÉDITOS");
+ console.error(diagnosticText);
+ console.error("ERROR COMPLETO:",error);
+ console.error("CUSTOM DATA:",error?.customData||"No disponible");
+ console.error("==================================");
 
  message(
   "creditMsg",
-  title+"\n\nCÓDIGO: "+code+"\nDETALLE: "+detail+
-  "\n\nRevisa también la consola del navegador (F12 → Console)."
+  "NO SE PUDO COMPLETAR LA OPERACIÓN.\n"+
+  "Consulta el diagnóstico detallado que aparece debajo."
  );
+
+ $("creditDiagnosticText").textContent=diagnosticText;
+ $("creditDiagnostic").style.display="block";
+
+ $("creditDiagnostic").scrollIntoView({
+  behavior:"smooth",
+  block:"center"
+ });
 }
+
+/* COPIAR DIAGNÓSTICO */
+
+$("copyDiagnosticBtn").addEventListener("click",async()=>{
+
+ const text=$("creditDiagnosticText").textContent;
+
+ try{
+
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+   await navigator.clipboard.writeText(text);
+  }else{
+   const textarea=document.createElement("textarea");
+   textarea.value=text;
+   textarea.style.position="fixed";
+   textarea.style.opacity="0";
+   document.body.appendChild(textarea);
+   textarea.select();
+
+   const copied=document.execCommand("copy");
+   textarea.remove();
+
+   if(!copied)throw new Error("El navegador no permitió copiar.");
+  }
+
+  $("copyDiagnosticBtn").textContent="¡DIAGNÓSTICO COPIADO!";
+
+  setTimeout(()=>{
+   $("copyDiagnosticBtn").textContent="COPIAR ERROR COMPLETO";
+  },2500);
+
+ }catch(error){
+
+  message(
+   "creditMsg",
+   "No se pudo copiar automáticamente. Mantén presionado el texto del diagnóstico para seleccionarlo y copiarlo."
+  );
+
+ }
+
+});
 
 /* LOGIN ADMINISTRADOR */
 
@@ -559,9 +679,7 @@ async function createReseller(){
  }
 }
 
-/* =====================================================
-   ADMINISTRACIÓN DE CRÉDITOS - TRANSACCIÓN DIAGNÓSTICA
-===================================================== */
+/* ADMINISTRACIÓN DE CRÉDITOS - DIAGNÓSTICO EN PANTALLA */
 
 $("addCreditsBtn").addEventListener("click",()=>{
  manageCredits("asignacion");
@@ -576,6 +694,9 @@ async function manageCredits(tipo){
  if(creditOperationRunning)return;
 
  clearMessage("creditMsg");
+ $("creditDiagnostic").style.display="none";
+ $("creditDiagnosticText").textContent="";
+ lastDiagnostic="";
 
  if(!currentAdmin||auth.currentUser?.uid!==ADMIN_UID){
   message("creditMsg","La sesión del administrador no es válida. Cierra sesión y vuelve a ingresar.");
@@ -625,7 +746,6 @@ async function manageCredits(tipo){
 
   const resellerRef=doc(db,"usuarios",uid);
 
-  // Se genera una sola referencia para todo el proceso.
   const movementRef=doc(collection(db,"movimientos"));
   movementId=movementRef.id;
 
@@ -647,9 +767,7 @@ async function manageCredits(tipo){
     throw new Error("La cuenta seleccionada no tiene rol revendedor.");
    }
 
-   // No convertir silenciosamente valores incorrectos.
    const storedBalance=data.creditos;
-
    let current;
 
    if(storedBalance===undefined||storedBalance===null){
@@ -751,8 +869,18 @@ async function manageCredits(tipo){
   console.error("ERROR COMPLETO:",error);
 
   showDetailedError(
-   "No se pudo completar la operación.\nETAPA: "+stage,
-   error
+   "No se pudo completar la operación.",
+   error,
+   {
+    stage:stage,
+    adminUid:auth.currentUser?.uid,
+    uid:uid,
+    tipo:tipo,
+    amount:amount,
+    oldBalance:oldBalance,
+    newBalance:newBalance,
+    movementId:movementId
+   }
   );
 
  }finally{
