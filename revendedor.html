@@ -126,11 +126,21 @@ input:focus,select:focus{border-color:#ff7600}
    <span>⏱️ Mis demos</span>
    <strong id="totalDemos">0</strong>
   </div>
+  <div class="stat">
+   <span>🟠 Cuentas por expirar (7 días)</span>
+   <strong id="totalExpiring">0</strong>
+  </div>
+  <div class="stat">
+   <span>🔴 Cuentas expiradas</span>
+   <strong id="totalExpired">0</strong>
+  </div>
  </div>
 
  <div class="tabs">
   <button class="active" data-tab="create">➕ Crear cliente</button>
   <button data-tab="clients">👥 Mis clientes</button>
+  <button data-tab="expiring">🟠 Por expirar</button>
+  <button data-tab="expired">🔴 Expiradas</button>
   <button data-tab="sales">📊 Mis ventas</button>
   <button data-tab="history">📋 Movimientos</button>
   <button data-tab="transfer" id="transferTab" class="hidden">💳 Transferir créditos</button>
@@ -214,6 +224,18 @@ input:focus,select:focus{border-color:#ff7600}
   <h3>👥 Mis clientes</h3>
   <button class="secondary" id="refreshClients">ACTUALIZAR CLIENTES</button>
   <div id="clientList"><p class="empty">Cargando...</p></div>
+ </section>
+
+ <section id="tab-expiring" class="panel hidden">
+  <h3>🟠 Cuentas por expirar</h3>
+  <p class="notice">Clientes normales cuyo vencimiento ocurre dentro de los próximos 7 días. No incluye demos ni cuentas con baja pendiente.</p>
+  <div id="expiringList"><p class="empty">Cargando...</p></div>
+ </section>
+
+ <section id="tab-expired" class="panel hidden">
+  <h3>🔴 Cuentas expiradas</h3>
+  <p class="notice">Clientes normales cuya fecha de vencimiento ya pasó, incluso si están inactivos. No incluye demos ni cuentas con baja pendiente.</p>
+  <div id="expiredList"><p class="empty">Cargando...</p></div>
  </section>
 
  <section id="tab-sales" class="panel hidden">
@@ -406,6 +428,63 @@ function isDemoExpired(client){
  return expiration.getTime()<=Date.now();
 }
 
+// Solo clasifica clientes normales; excluye demos y bajas pendientes.
+function isEligibleExpiryClient(client){
+ return client.rol==="cliente" &&
+  !isDemo(client) &&
+  client.eliminacionSolicitada!==true;
+}
+
+function isClientExpired(client,now=Date.now()){
+ const expiration=getDate(client.fechaVencimiento);
+ return isEligibleExpiryClient(client) && !!expiration && expiration.getTime()<=now;
+}
+
+function isClientExpiring(client,now=Date.now()){
+ const expiration=getDate(client.fechaVencimiento);
+ const limit=now+7*24*60*60*1000;
+ return isEligibleExpiryClient(client) && !!expiration &&
+  expiration.getTime()>now && expiration.getTime()<=limit;
+}
+
+function daysUntilExpiration(client){
+ const expiration=getDate(client.fechaVencimiento);
+ if(!expiration) return null;
+ return Math.max(0,Math.ceil((expiration.getTime()-Date.now())/86400000));
+}
+
+function renderExpiryLists(){
+ const now=Date.now();
+ const expiring=clients.filter(c=>isClientExpiring(c,now))
+  .sort((a,b)=>getDate(a.fechaVencimiento)-getDate(b.fechaVencimiento));
+ const expired=clients.filter(c=>isClientExpired(c,now))
+  .sort((a,b)=>getDate(a.fechaVencimiento)-getDate(b.fechaVencimiento));
+
+ $("totalExpiring").textContent=expiring.length;
+ $("totalExpired").textContent=expired.length;
+
+ const renderItems=(items,kind)=>items.length?items.map(c=>{
+  const days=daysUntilExpiration(c);
+  const daysText=kind==="expired"
+   ? "Vencida hace " + Math.max(1,Math.ceil((now-getDate(c.fechaVencimiento).getTime())/86400000)) + " día(s)"
+   : "Vence en " + days + " día(s)";
+  return `
+   <div class="item">
+    <strong>${escapeHTML(c.nombre||"Cliente")}</strong>
+    <small>Correo: ${escapeHTML(c.email||"")}</small>
+    <small>Vencimiento: ${formatDate(c.fechaVencimiento)}</small>
+    <small>${daysText}</small>
+    <small>Estado: ${c.activo===true?"ACTIVO":"INACTIVO"}</small>
+    <div class="item-actions">
+     <button class="renew-client-button" data-uid="${escapeHTML(c.uid)}" data-name="${escapeHTML(c.nombre||"Cliente")}">RENOVAR CUENTA</button>
+    </div>
+   </div>`;
+ }).join(""):'<p class="empty">'+(kind==="expired"?"No tienes cuentas expiradas.":"No tienes cuentas por expirar en los próximos 7 días.")+'</p>';
+
+ $("expiringList").innerHTML=renderItems(expiring,"expiring");
+ $("expiredList").innerHTML=renderItems(expired,"expired");
+}
+
 function getDemoRemaining(client){
  const expiration = getDate(client.fechaVencimiento);
 
@@ -515,6 +594,7 @@ async function loadClients(){
 
   if(!clients.length){
    area.innerHTML='<p class="empty">Todavía no tienes clientes.</p>';
+   renderExpiryLists();
    return;
   }
 
@@ -531,11 +611,11 @@ async function loadClients(){
        ? (expired
           ? '<span class="status-expired">🔴 DEMO VENCIDA</span>'
           : '<span class="status-demo">⏱️ DEMO ACTIVA</span>')
-       : (c.activo===true
-          ? (expiredNormal
-             ? '<span class="status-expired">🔴 VENCIDO · RENOVABLE</span>'
-             : '<span class="status">🟢 ACTIVO</span>')
-          : '<span class="status-expired">🔴 INACTIVO</span>'));
+       : (expiredNormal
+          ? '<span class="status-expired">🔴 VENCIDO · RENOVABLE</span>'
+          : (c.activo===true
+             ? '<span class="status">🟢 ACTIVO</span>'
+             : '<span class="status-expired">🔴 INACTIVO</span>')));
 
    const plan = demo
     ? "DEMO GRATIS · 3 HORAS"
@@ -574,6 +654,8 @@ async function loadClients(){
     </div>
    `;
   }).join("");
+
+  renderExpiryLists();
 
  }catch(error){
   console.error("Error cargando clientes:",error);
@@ -1021,7 +1103,7 @@ async function renewClient(uid,name,button){
  const client = clients.find(c=>c.uid===uid);
  if(!client || client.creadoPor!==currentUser.uid || client.rol!=="cliente" ||
     isDemo(client) || client.eliminacionSolicitada===true){
-  alert("Esta cuenta no se puede renovar desde tu panel. Solo se renuevan clientes normales activos y sin baja pendiente.");
+  alert("Esta cuenta no se puede renovar desde tu panel. Solo se renuevan clientes normales sin solicitud de baja pendiente.");
   return;
  }
  const answer = prompt(
@@ -1210,7 +1292,7 @@ async function removeClient(uid,name,button){
  }
 }
 
-$("clientList").addEventListener("click",event=>{
+document.addEventListener("click",event=>{
  const renewButton = event.target.closest(".renew-client-button");
  if(renewButton){
   renewClient(renewButton.dataset.uid,renewButton.dataset.name||"Cliente",renewButton);
