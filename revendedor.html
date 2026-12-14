@@ -45,6 +45,9 @@ input:focus,select:focus{border-color:#ff7600}
 .stat{background:#1d1d1d;border:1px solid #39302a;padding:16px;border-radius:11px}
 .stat strong{display:block;color:#ffc65b;font-size:25px;margin-top:8px}
 .stat span{font-size:12px;color:#aaa}
+.stat-clickable{cursor:pointer;transition:border-color .15s,transform .15s}
+.stat-clickable:hover,.stat-clickable:focus{border-color:#ff7600;outline:2px solid #ff760044;transform:translateY(-1px)}
+.stat-hint{display:block;color:#ffbd78;font-size:10px;margin-top:7px}
 .item{background:#1b1b1b;border:1px solid #383838;border-radius:10px;padding:13px;margin:9px 0}
 .item strong{color:#ffc65b}
 .item small{display:block;color:#aaa;margin:6px 0;overflow-wrap:anywhere}
@@ -126,13 +129,15 @@ input:focus,select:focus{border-color:#ff7600}
    <span>⏱️ Mis demos</span>
    <strong id="totalDemos">0</strong>
   </div>
-  <div class="stat">
+  <div class="stat stat-clickable" data-tab="expiring" role="button" tabindex="0" aria-label="Ver cuentas por expirar">
    <span>🟠 Cuentas por expirar (7 días)</span>
    <strong id="totalExpiring">0</strong>
+   <small class="stat-hint">Toca aquí para ver los usuarios y renovarlos</small>
   </div>
-  <div class="stat">
+  <div class="stat stat-clickable" data-tab="expired" role="button" tabindex="0" aria-label="Ver cuentas expiradas">
    <span>🔴 Cuentas expiradas</span>
    <strong id="totalExpired">0</strong>
+   <small class="stat-hint">Toca aquí para ver los usuarios y renovarlos</small>
   </div>
  </div>
 
@@ -474,7 +479,8 @@ function renderExpiryLists(){
     <small>Correo: ${escapeHTML(c.email||"")}</small>
     <small>Vencimiento: ${formatDate(c.fechaVencimiento)}</small>
     <small>${daysText}</small>
-    <small>Estado: ${c.activo===true?"ACTIVO":"INACTIVO"}</small>
+    <small>${kind==="expired"?"Estado de vigencia: VENCIDO · NO VIGENTE":"Estado de vigencia: POR VENCER"}</small>
+    <small>Estado del perfil en Firebase: ${c.activo===true?"ACTIVO":"INACTIVO"}</small>
     <div class="item-actions">
      <button class="renew-client-button" data-uid="${escapeHTML(c.uid)}" data-name="${escapeHTML(c.nombre||"Cliente")}">RENOVAR CUENTA</button>
     </div>
@@ -668,83 +674,64 @@ async function loadClients(){
 
 async function loadMovements(){
  const area = $("movementList");
-
  try{
-  const q = query(
-   collection(db,"movimientos"),
-   where("uidRevendedor","==",currentUser.uid)
-  );
+  // Carga movimientos enviados y recibidos. Las dos consultas se combinan
+  // por ID para no duplicar registros si un movimiento coincide en ambos campos.
+  const [sentSnap,receivedSnap] = await Promise.all([
+   getDocs(query(collection(db,"movimientos"),where("uidRevendedor","==",currentUser.uid))),
+   getDocs(query(collection(db,"movimientos"),where("uidDestinatario","==",currentUser.uid)))
+  ]);
+  const unique = new Map();
+  [...sentSnap.docs,...receivedSnap.docs].forEach(d=>unique.set(d.id,{id:d.id,...d.data()}));
+  movements = [...unique.values()];
+  movements.sort((a,b)=>(b.fecha?.toMillis?.()||0)-(a.fecha?.toMillis?.()||0));
 
-  const snap = await getDocs(q);
-
-  movements = snap.docs.map(d=>({
-   id:d.id,
-   ...d.data()
-  }));
-
-  movements.sort((a,b)=>{
-   const x=a.fecha?.toMillis?.()||0;
-   const y=b.fecha?.toMillis?.()||0;
-   return y-x;
-  });
-
-  const ownSales = movements.filter(
-   m=>m.tipo==="venta_cliente" || m.tipo==="renovacion_cliente"
-  );
-
-  const ownDemos = movements.filter(
-   m=>m.tipo==="demo_cliente"
-  );
-
+  const ownSales = movements.filter(m=>m.uidRevendedor===currentUser.uid && (m.tipo==="venta_cliente" || m.tipo==="renovacion_cliente"));
+  const ownDemos = movements.filter(m=>m.uidRevendedor===currentUser.uid && m.tipo==="demo_cliente");
   $("totalSales").textContent = ownSales.length;
-  $("totalDemos").textContent =
-   clients.filter(c=>isDemo(c)).length || ownDemos.length;
+  $("totalDemos").textContent = clients.filter(c=>isDemo(c)).length || ownDemos.length;
 
   const list = movements.slice(0,50);
-
   if(!list.length){
    area.innerHTML='<p class="empty">No tienes movimientos todavía.</p>';
    $("salesList").innerHTML='<p class="empty">Todavía no tienes ventas.</p>';
    return;
   }
-
-  area.innerHTML = list.map(m=>`
-   <div class="item">
-    <strong>${escapeHTML(
-     m.tipo==="demo_cliente"?"DEMO GRATUITA":
-     m.tipo==="venta_cliente"?"VENTA DE CLIENTE":
-     m.tipo==="renovacion_cliente"?"RENOVACIÓN DE CLIENTE":
-     m.tipo==="transferencia_creditos"?"TRANSFERENCIA DE CRÉDITOS":
-     m.tipo||"Movimiento"
-    )}</strong>
-    <small>Cliente: ${escapeHTML(m.nombreCliente||"-")}</small>
-    <small>Correo: ${escapeHTML(m.emailCliente||"-")}</small>
-    <small>Créditos: ${Number(m.cantidad)||0}</small>
-    <small>Saldo anterior: ${Number(m.saldoAnterior)||0}</small>
-    <small>Saldo nuevo: ${Number(m.saldoNuevo)||0}</small>
+  area.innerHTML = list.map(m=>{
+   const incoming = m.tipo==="transferencia_creditos" && m.uidDestinatario===currentUser.uid;
+   const label = incoming ? "TRANSFERENCIA RECIBIDA" :
+    m.tipo==="demo_cliente"?"DEMO GRATUITA":
+    m.tipo==="venta_cliente"?"VENTA DE CLIENTE":
+    m.tipo==="renovacion_cliente"?"RENOVACIÓN DE CLIENTE":
+    m.tipo==="transferencia_creditos"?"TRANSFERENCIA ENVIADA":(m.tipo||"Movimiento");
+   const person = incoming ? (m.nombreRevendedor||m.emailRevendedor||"Revendedor") :
+    m.tipo==="transferencia_creditos" ? (m.nombreDestinatario||m.emailDestinatario||"Destinatario") :
+    (m.nombreCliente||"-");
+   const quantity = Number(m.cantidad)||0;
+   const balanceBefore = incoming ? Number(m.saldoDestinatarioAnterior)||0 : Number(m.saldoAnterior)||0;
+   const balanceAfter = incoming ? Number(m.saldoDestinatarioNuevo)||0 : Number(m.saldoNuevo)||0;
+   return `<div class="item">
+    <strong>${escapeHTML(label)}</strong>
+    <small>${incoming?"Enviado por":"Destinatario / cliente"}: ${escapeHTML(person)}</small>
+    ${m.tipo==="transferencia_creditos"?`<small>Créditos ${incoming?"recibidos":"enviados"}: ${quantity}</small>`:`<small>Cliente: ${escapeHTML(m.nombreCliente||"-")}</small><small>Correo: ${escapeHTML(m.emailCliente||"-")}</small><small>Créditos: ${quantity}</small>`}
+    <small>Saldo ${incoming?"después de recibir":"anterior"}: ${balanceBefore}</small>
+    <small>Saldo ${incoming?"actualizado":"nuevo"}: ${balanceAfter}</small>
     <small>Fecha: ${formatDate(m.fecha)}</small>
-   </div>
-  `).join("");
+   </div>`;
+  }).join("");
 
-  $("salesList").innerHTML = ownSales.length
-   ? ownSales.map(m=>`
-    <div class="item">
-     <strong>${escapeHTML(m.nombreCliente||"Venta")}</strong>
-     <small>Correo: ${escapeHTML(m.emailCliente||"")}</small>
-     <small>${m.tipo==="renovacion_cliente"?"Renovación":"Plan"}: ${planName(Number(m.planMeses)||0)}</small>
-     <small>Dispositivos permitidos: ${Number(m.maxDispositivos)||3}</small>
-     <small>Créditos utilizados: ${Number(m.cantidad)||0}</small>
-     <small>Fecha: ${formatDate(m.fecha)}</small>
-    </div>
-   `).join("")
-   : '<p class="empty">Todavía no tienes ventas.</p>';
-
+  $("salesList").innerHTML = ownSales.length ? ownSales.map(m=>`
+   <div class="item">
+    <strong>${escapeHTML(m.nombreCliente||"Venta")}</strong>
+    <small>Correo: ${escapeHTML(m.emailCliente||"")}</small>
+    <small>${m.tipo==="renovacion_cliente"?"Renovación":"Plan"}: ${planName(Number(m.planMeses)||0)}</small>
+    <small>Dispositivos permitidos: ${Number(m.maxDispositivos)||3}</small>
+    <small>Créditos utilizados: ${Number(m.cantidad)||0}</small>
+    <small>Fecha: ${formatDate(m.fecha)}</small>
+   </div>`).join("") : '<p class="empty">Todavía no tienes ventas.</p>';
  }catch(error){
   console.error("Error cargando movimientos:",error);
-
-  area.innerHTML =
-   '<p class="empty">Error al cargar movimientos: '+
-   escapeHTML(error.message)+'</p>';
+  area.innerHTML='<p class="empty">Error al cargar movimientos: '+escapeHTML(error.message)+'</p>';
  }
 }
 
